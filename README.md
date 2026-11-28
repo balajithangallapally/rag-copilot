@@ -17,7 +17,7 @@
 
 ## 🏗️ How It Works
 
-```image
+``` image
 ![RAG Copilot End-to-End Pipeline](./pipeline-diagram.png)
 ```
 
