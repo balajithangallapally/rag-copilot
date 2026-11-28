@@ -1,0 +1,1233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>RAG Copilot: document Q&amp;A with checkable quotes</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;1,6..72,400&family=Schibsted+Grotesk:wght@400;500;600;800&display=swap" rel="stylesheet" />
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@18.0.10/lib/marked.umd.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.14/dist/purify.min.js"></script>
+
+  <style>
+    /* ---------- Tokens ----------
+       Sans = the app and the assistant. Serif = words quoted from your document.
+       Green / amber / red = result of the quote check, and nothing else. */
+    :root {
+      --bg: #101729;
+      --panel: #151e34;
+      --raised: #1e2945;
+      --line: #2c3a5c;
+      --text: #e9edf7;
+      --muted: #9ba8c7;
+      --focus: #9dbbff;
+      --found: #5fe0b0;
+      --partial: #ffc857;
+      --missing: #ff8a8f;
+      --idle: #7f8db0;
+      --sans: "Schibsted Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+      --serif: "Newsreader", Georgia, "Times New Roman", serif;
+      --chat-w: 43%;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; scrollbar-width: thin; scrollbar-color: #3a4a72 transparent; }
+    [hidden] { display: none !important; }
+    html, body { height: 100%; }
+    body {
+      background: var(--bg); color: var(--text); font: 14px/1.55 var(--sans);
+      display: flex; flex-direction: column; overflow: hidden; height: 100dvh;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, select, textarea, input { font: inherit; color: inherit; }
+    button { background: none; border: 0; cursor: pointer; }
+    button:disabled { cursor: default; opacity: .4; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+    .found   { --tone: var(--found); }
+    .partial { --tone: var(--partial); }
+    .missing { --tone: var(--missing); }
+    .unknown, .pending { --tone: var(--idle); }
+
+    /* ---------- Header ---------- */
+    header { height: 62px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .brand svg { width: 30px; height: 30px; flex: none; }
+    .brand h1 { font-size: 17px; font-weight: 800; letter-spacing: -.02em; white-space: nowrap; }
+    .tools { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    #doc-select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; height: 36px; padding: 0 10px; max-width: 260px; min-width: 0; cursor: pointer; }
+    .icon-btn { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 7px; color: var(--muted); flex: none; }
+    .icon-btn:not(:disabled):hover { background: var(--raised); color: var(--text); }
+    #delete-doc-btn:hover { color: var(--missing) !important; }
+    .primary { height: 36px; display: inline-flex; align-items: center; gap: 7px; padding: 0 15px; border-radius: 8px; background: var(--text); color: var(--bg); font-weight: 600; cursor: pointer; white-space: nowrap; }
+    .primary:hover { background: #fff; }
+    #upload-btn.busy { pointer-events: none; opacity: .75; }
+    .spinner { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ---------- Layout ---------- */
+    #tabs { display: none; }
+    main { flex: 1; display: flex; min-height: 0; }
+    #left-pane { width: var(--chat-w); min-width: 320px; display: flex; flex-direction: column; background: var(--panel); }
+    #pane-resizer { width: 7px; flex: none; cursor: col-resize; background: var(--bg); border-inline: 1px solid var(--line); touch-action: none; }
+    #pane-resizer:hover, #pane-resizer:focus-visible, #pane-resizer.dragging { background: #4a5d8f; }
+    #right-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+    /* ---------- Chat ---------- */
+    #chat-messages { flex: 1; overflow-y: auto; padding: 24px 26px; display: flex; flex-direction: column; gap: 22px; }
+    #hero { margin: auto 0; max-width: 460px; }
+    #hero h2 { font-size: clamp(28px, 3.2vw, 40px); font-weight: 800; line-height: 1.08; letter-spacing: -.035em; text-wrap: balance; }
+    #hero > p { color: var(--muted); margin-top: 12px; max-width: 44ch; }
+    .legend { list-style: none; margin-top: 22px; display: grid; gap: 9px; }
+    .legend li { display: grid; grid-template-columns: 26px 1fr; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+    .legend li::before { content: ""; border-top: 3px solid var(--tone); }
+    .legend li.partial::before { border-top-style: dashed; }
+    .legend li.missing::before { border-top-style: dotted; }
+    .legend b { color: var(--tone); font-weight: 600; }
+    #starters { margin-top: 26px; display: grid; gap: 8px; }
+    #starters button { text-align: left; padding: 11px 14px; border: 1px solid var(--line); border-radius: 10px; }
+    #starters button:not(:disabled):hover { background: var(--raised); border-color: #4a5d8f; }
+    #starter-note { font-size: 12.5px; color: var(--muted); }
+
+    .msg-user { align-self: flex-end; max-width: 85%; background: var(--raised); padding: 10px 15px; border-radius: 16px 16px 3px 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .answer { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    .verdict { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; }
+    .meter { display: flex; gap: 3px; max-width: 220px; }
+    .meter i { flex: 1; height: 4px; border-radius: 2px; background: var(--tone); }
+    .meter i.pending { animation: pulse 1s ease-in-out infinite alternate; }
+    @keyframes pulse { from { opacity: .3; } to { opacity: 1; } }
+    .verdict small { font-weight: 400; color: var(--muted); font-size: 12px; }
+    .notice { color: var(--partial); }
+
+    .md { overflow-wrap: anywhere; line-height: 1.75; }
+    .md > * + * { margin-top: .7em; }
+    .md ul, .md ol { padding-left: 1.3em; }
+    .md li { margin-top: .25em; }
+    .md h1, .md h2, .md h3, .md h4 { font-size: 15px; line-height: 1.35; }
+    .md a { color: var(--focus); }
+    .md code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: .88em; }
+    .md pre { background: var(--bg); border: 1px solid var(--line); padding: 12px; border-radius: 8px; overflow-x: auto; }
+    .md pre code { padding: 0; }
+    .md table { border-collapse: collapse; display: block; overflow-x: auto; font-size: 13px; }
+    .md th, .md td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
+    .md th { background: var(--raised); }
+    .md blockquote { border-left: 3px solid var(--line); padding-left: 12px; color: var(--muted); }
+
+    .pill { display: inline-block; min-width: 22px; margin: 0 2px; padding: 0 6px; font-size: 11.5px; font-weight: 800; line-height: 19px; text-align: center; border-radius: 5px; color: var(--tone); border: 1.5px solid var(--tone); vertical-align: 1px; }
+    .pill.partial { border-style: dashed; }
+    .pill.missing { border-style: dotted; }
+    .pill:hover, .pill.active { background: var(--tone); color: var(--bg); }
+
+    .sources { display: grid; gap: 8px; }
+    .source { text-align: left; width: 100%; display: grid; grid-template-columns: auto 1fr; gap: 3px 11px; padding: 11px 13px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+    .source:hover, .source.active { border-color: var(--tone); }
+    .source .num { grid-row: span 3; font-weight: 800; color: var(--tone); }
+    .source q { font: italic 15.5px/1.45 var(--serif); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+    .source .where { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    .source .status { font-size: 12px; font-weight: 600; color: var(--tone); }
+    .answer-actions { display: flex; gap: 14px; }
+    .link-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+    .link-btn:hover { color: var(--text); }
+
+    .waiting { color: var(--muted); font-size: 13px; width: 230px; }
+    .waiting::after { content: ""; display: block; height: 2px; margin-top: 8px; background: linear-gradient(90deg, transparent, var(--text), transparent) 0 0 / 45% 100% no-repeat var(--line); animation: scan 1.3s linear infinite; }
+    @keyframes scan { from { background-position: -80% 0; } to { background-position: 180% 0; } }
+
+    #followup-container { flex: none; display: flex; gap: 8px; overflow-x: auto; padding: 0 20px 10px; }
+    #followup-container button { flex: none; max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; padding: 6px 13px; border: 1px solid var(--line); border-radius: 99px; }
+    #followup-container button:not(:disabled):hover { background: var(--raised); }
+    #chat-form { flex: none; padding: 0 20px 18px; }
+    .composer { display: flex; align-items: flex-end; gap: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 8px 8px 8px 15px; }
+    .composer:focus-within { border-color: var(--focus); }
+    #chat-input { flex: 1; min-width: 0; resize: none; background: none; border: 0; outline: 0; max-height: 130px; padding: 7px 0; line-height: 1.5; }
+    #chat-input::placeholder { color: var(--idle); }
+    #scope-toggle-btn { flex: none; height: 30px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; transition: border-color .15s, color .15s; }
+    #scope-toggle-btn:hover { border-color: var(--focus); color: var(--text); }
+    #scope-toggle-btn.all-docs { border-color: var(--found); color: var(--found); }
+    #send-btn { padding: 0; width: 36px; justify-content: center; }
+
+    /* ---------- Viewer ---------- */
+    .toolbar { flex: none; min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 14px; background: var(--panel); }
+    #pdf-filename-label { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .group { display: flex; align-items: center; gap: 2px; flex: none; }
+    .group + .group { margin-left: 10px; }
+    #page-counter, #zoom-label { font-size: 12.5px; font-variant-numeric: tabular-nums; min-width: 48px; text-align: center; white-space: nowrap; }
+    #zoom-label { padding: 4px 2px; border-radius: 6px; }
+    #zoom-label:hover { background: var(--raised); }
+    #dim-btn[aria-pressed="true"] { background: var(--text); color: var(--bg); }
+
+    /* Page map: one tick per page, coloured when an answer cites it */
+    #page-map { flex: none; display: flex; gap: 2px; height: 26px; align-items: flex-end; padding: 0 14px 6px; background: var(--panel); border-bottom: 1px solid var(--line); }
+    #page-map.dense { gap: 0; }
+    #page-map button { flex: 1; min-width: 0; height: 7px; background: #34446b; border-radius: 1px; }
+    #page-map button:hover { background: #6277ac; height: 14px; }
+    #page-map button.cited { background: var(--tone); height: 18px; min-width: 3px; }
+    #page-map button.current { box-shadow: 0 0 0 1.5px var(--text); height: 14px; }
+    #page-map button.cited.current { height: 18px; }
+
+    #pdf-scroll-container { flex: 1; overflow: auto; scrollbar-gutter: stable; display: flex; padding: 28px; background: radial-gradient(ellipse 75% 65% at 50% 22%, #273557 0%, #101729 70%); }
+    #pdf-page-wrapper { position: relative; flex: none; margin: 0 auto; align-self: flex-start; background: #fff; box-shadow: 0 24px 70px rgba(3, 6, 16, .65); }
+    #pdf-canvas { display: block; }
+    #pdf-page-wrapper.dim { background: #1b1b1b; }
+    #pdf-page-wrapper.dim #pdf-canvas { filter: invert(.89) hue-rotate(180deg); }
+    .textLayer { position: absolute; inset: 0; overflow: hidden; line-height: 1; transform-origin: 0 0; opacity: 1; z-index: 2; }
+    .textLayer span, .textLayer br { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+    .textLayer ::selection { background: rgba(80, 130, 255, .35); }
+    #hl-layer { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: multiply; z-index: 1; }
+    #pdf-page-wrapper.dim #hl-layer { mix-blend-mode: screen; }
+    #hl-layer i { position: absolute; background: color-mix(in srgb, var(--tone) 55%, transparent); border-radius: 2px; transform-origin: left; }
+    #hl-layer i.partial { border-bottom: 2px dashed #a66b00; }
+    #pdf-page-wrapper.dim #hl-layer i { background: color-mix(in srgb, var(--tone) 32%, transparent); }
+    #hl-layer.swipe i { animation: swipe .45s cubic-bezier(.2, .7, .2, 1) both; }
+    @keyframes swipe { from { transform: scaleX(0); } }
+
+    #pdf-empty-state { margin: auto; text-align: center; max-width: 300px; color: var(--muted); }
+    #pdf-empty-state strong { display: block; color: var(--text); font-size: 17px; margin-bottom: 4px; }
+
+    #quote-banner { flex: none; max-height: 34%; overflow-y: auto; padding: 14px 18px 16px; background: var(--panel); border-top: 3px solid var(--tone); }
+    #quote-banner.partial { border-top-style: dashed; }
+    #quote-banner.missing { border-top-style: dotted; }
+    .q-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    #quote-status { font-weight: 800; color: var(--tone); }
+    #quote-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    #quote-text { font: italic 17px/1.5 var(--serif); margin: 6px 0; max-width: 78ch; overflow-wrap: anywhere; }
+    #quote-text .unmatched { text-decoration: underline wavy var(--missing); text-underline-offset: 4px; }
+    #quote-detail { font-size: 12.5px; color: var(--muted); max-width: 78ch; }
+
+    /* ---------- Thread: ties a citation to its passage ---------- */
+    #thread { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 20; overflow: visible; }
+    #thread path { fill: none; stroke: var(--tone); stroke-width: 2; filter: drop-shadow(0 0 5px var(--tone)); }
+    #thread circle { fill: var(--tone); }
+    #thread path.draw { stroke-dasharray: 1; animation: draw .6s ease-out both; }
+    #thread.partial path { stroke-dasharray: 6 6; animation: none; }
+    @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+
+    /* ---------- Toasts and drop target ---------- */
+    #toast-container { position: fixed; top: 74px; right: 16px; z-index: 40; display: grid; gap: 8px; justify-items: end; pointer-events: none; }
+    .toast { max-width: 340px; background: var(--text); color: var(--bg); padding: 10px 15px; border-radius: 9px; font-size: 13px; font-weight: 500; box-shadow: 0 12px 34px rgba(0, 0, 0, .45); }
+    .toast.error { background: var(--missing); }
+    #drop-overlay { position: fixed; inset: 10px; z-index: 30; display: grid; place-items: center; border: 2px dashed var(--focus); border-radius: 16px; background: rgba(16, 23, 41, .9); pointer-events: none; font-size: 22px; font-weight: 800; }
+
+    @media (max-width: 767px) {
+      header { padding: 0 12px; height: 56px; }
+      .brand h1 { display: none; }
+      #doc-select { max-width: 150px; }
+      #upload-label { display: none; }
+      #upload-btn { width: 36px; padding: 0; justify-content: center; }
+      #upload-btn.busy #upload-label { display: none; }
+      #tabs { display: flex; flex: none; background: var(--panel); border-bottom: 1px solid var(--line); }
+      #tabs button { flex: 1; padding: 10px; color: var(--muted); border-bottom: 2px solid transparent; font-weight: 600; }
+      #tabs button[aria-selected="true"] { color: var(--text); border-color: var(--text); }
+      #left-pane { width: 100%; min-width: 0; }
+      #pane-resizer, #thread { display: none; }
+      body:not(.show-pdf) #right-pane, body.show-pdf #left-pane { display: none; }
+      #chat-messages { padding: 18px 16px; }
+      #chat-form, #followup-container { padding-inline: 12px; }
+      .toolbar { flex-wrap: wrap; padding: 6px 10px; }
+      #pdf-filename-label { width: 100%; }
+      #pdf-scroll-container { padding: 12px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div id="toast-container" role="status" aria-live="polite"></div>
+  <div id="drop-overlay" hidden>Drop your file to add it</div>
+  <svg id="thread" aria-hidden="true" hidden><path pathLength="1" /><circle r="3.5" /><circle r="3.5" /></svg>
+
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="2" y="6" width="12" height="9" rx="2.5" fill="#e9edf7" />
+        <path d="M14 10.5 C 22 10.5, 11 23, 19 23" fill="none" stroke="#5fe0b0" stroke-width="2.2" />
+        <rect x="19" y="18" width="11" height="10" rx="2" fill="none" stroke="#e9edf7" stroke-width="2" />
+        <path d="M22 23h5" stroke="#5fe0b0" stroke-width="2.5" />
+      </svg>
+      <h1>RAG Copilot</h1>
+    </div>
+    <div class="tools">
+      <label class="sr-only" for="doc-select">Document to search</label>
+      <select id="doc-select"><option value="">All documents</option></select>
+      <button id="delete-doc-btn" class="icon-btn" title="Delete this document" aria-label="Delete this document" hidden>
+        <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+      </button>
+      <label for="pdf-upload-input" id="upload-btn" class="primary" tabindex="0" role="button" aria-label="Upload file" title="PDF, Word, PowerPoint, Excel, OpenDocument, RTF, text, Markdown, CSV, PNG or JPG">
+        <svg id="upload-icon" class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+        <span id="upload-spinner" class="spinner" hidden></span>
+        <span id="upload-label">Upload file</span>
+      </label>
+      <input id="pdf-upload-input" type="file" hidden />
+    </div>
+  </header>
+
+  <nav id="tabs" role="tablist">
+    <button id="tab-chat-btn" role="tab" aria-selected="true">Chat</button>
+    <button id="tab-pdf-btn" role="tab" aria-selected="false">Document</button>
+  </nav>
+
+  <main id="workspace-main">
+    <section id="left-pane" aria-label="Chat">
+      <div id="chat-messages" aria-live="polite">
+        <div id="hero">
+          <h2>Ask your document. Then check its quotes.</h2>
+          <p>Each cited quote is searched for on its cited page, in your browser. Click a citation to see the result.</p>
+          <ul class="legend">
+            <li class="found"><span><b>Quote found.</b> The words are on that page.</span></li>
+            <li class="partial"><span><b>Partly found.</b> Only a stretch of it matches.</span></li>
+            <li class="missing"><span><b>Not found.</b> Treat the claim with caution.</span></li>
+          </ul>
+          <div id="starters">
+            <button type="button">Summarise the main points of this document</button>
+            <button type="button">What are the key numbers, and where do they appear?</button>
+            <button type="button">What limitations or risks does it mention?</button>
+            <p id="starter-note">Upload a PDF, Office file, text file or image to start.</p>
+          </div>
+        </div>
+      </div>
+      <div id="followup-container" hidden></div>
+      <form id="chat-form">
+        <div class="composer">
+          <label class="sr-only" for="chat-input">Your question</label>
+          <textarea id="chat-input" rows="1" placeholder="Ask about your document (press / to focus)"></textarea>
+          <button id="scope-toggle-btn" type="button" title="Toggle between active document and all documents">Active Doc</button>
+          <button id="send-btn" type="submit" class="primary" title="Send question" aria-label="Send question">
+            <svg class="i" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <div id="pane-resizer" role="separator" aria-orientation="vertical" aria-label="Resize panes" tabindex="0"></div>
+
+    <section id="right-pane" aria-label="Document viewer">
+      <div class="toolbar">
+        <span id="pdf-filename-label">No document open</span>
+        <div style="display:flex;align-items:center">
+          <div class="group">
+            <button id="prev-page-btn" class="icon-btn" aria-label="Previous page" disabled><svg class="i" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" /></svg></button>
+            <span id="page-counter">0 / 0</span>
+            <button id="next-page-btn" class="icon-btn" aria-label="Next page" disabled><svg class="i" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" /></svg></button>
+          </div>
+          <div class="group">
+            <button id="zoom-out-btn" class="icon-btn" aria-label="Zoom out"><svg class="i" viewBox="0 0 24 24"><path d="M5 12h14" /></svg></button>
+            <button id="zoom-label" title="Fit page to width">Fit</button>
+            <button id="zoom-in-btn" class="icon-btn" aria-label="Zoom in"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></button>
+          </div>
+          <div class="group">
+            <button id="dim-btn" class="icon-btn" title="Dark page" aria-label="Dark page" aria-pressed="false"><svg class="i" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.500 4 8 8 0 1020 14.500z" /></svg></button>
+          </div>
+        </div>
+      </div>
+      <nav id="page-map" aria-label="Pages cited in answers"></nav>
+
+      <div id="pdf-scroll-container">
+        <div id="pdf-empty-state">
+          <strong>No document open</strong>
+          Upload a file or drop one anywhere on this window.
+        </div>
+        <div id="pdf-page-wrapper" hidden>
+          <canvas id="pdf-canvas"></canvas>
+          <div id="hl-layer"></div>
+          <div id="pdf-text-layer" class="textLayer"></div>
+        </div>
+      </div>
+
+      <div id="quote-banner" hidden>
+        <div class="q-head">
+          <div><span id="quote-status"></span> <span id="quote-meta"></span></div>
+          <button id="close-quote-btn" class="icon-btn" aria-label="Close quote"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+        </div>
+        <p id="quote-text"></p>
+        <p id="quote-detail"></p>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+    const $ = (id) => document.getElementById(id);
+    const els = {
+      docSelect: $("doc-select"), deleteBtn: $("delete-doc-btn"), uploadInput: $("pdf-upload-input"),
+      uploadBtn: $("upload-btn"), uploadIcon: $("upload-icon"), uploadSpinner: $("upload-spinner"), uploadLabel: $("upload-label"),
+      drop: $("drop-overlay"), toasts: $("toast-container"),
+      chat: $("chat-messages"), followups: $("followup-container"), form: $("chat-form"), input: $("chat-input"), scopeBtn: $("scope-toggle-btn"), send: $("send-btn"),
+      main: $("workspace-main"), left: $("left-pane"), resizer: $("pane-resizer"), tabChat: $("tab-chat-btn"), tabPdf: $("tab-pdf-btn"),
+      fileLabel: $("pdf-filename-label"), counter: $("page-counter"), prev: $("prev-page-btn"), next: $("next-page-btn"),
+      zoomOut: $("zoom-out-btn"), zoomIn: $("zoom-in-btn"), zoomLabel: $("zoom-label"), dim: $("dim-btn"), map: $("page-map"),
+      scroller: $("pdf-scroll-container"), wrapper: $("pdf-page-wrapper"), canvas: $("pdf-canvas"),
+      textLayer: $("pdf-text-layer"), hlLayer: $("hl-layer"), empty: $("pdf-empty-state"),
+      banner: $("quote-banner"), qStatus: $("quote-status"), qMeta: $("quote-meta"), qText: $("quote-text"), qDetail: $("quote-detail"),
+      closeQuote: $("close-quote-btn"), thread: $("thread"),
+    };
+
+    const state = {
+      documents: [], filter: "",
+      pdfDoc: null, fileName: null, page: 1, pages: 0,
+      scale: 1.2, fit: true,
+      textDivs: [], active: null, loading: false,
+    };
+
+    const docCache = new Map();    // fileName -> Promise<PDFDocument>
+    const textCache = new Map();   // fileName -> Map(page -> Promise<textContent>)
+    const checkCache = new Map();  // key -> Promise<result>
+    const pageMarks = new Map();   // fileName -> Map(page -> tone)
+    const fileVersion = new Map(); // bumps when a file is replaced, to avoid a stale browser cache
+    let navSeq = 0, renderSeq = 0, renderTask = null, textTask = null;
+
+    // ---------- Helpers ----------
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function toast(message, type = "info") {
+      const t = el("div", `toast ${type}`, message);
+      els.toasts.appendChild(t);
+      setTimeout(() => t.remove(), 4200);
+    }
+
+    async function readJson(res) {
+      let data = null;
+      try { data = await res.json(); } catch (_) { /* not JSON */ }
+      if (!res.ok) {
+        const d = data && data.detail;
+        throw new Error(typeof d === "string" ? d : `Server returned ${res.status}`);
+      }
+      if (data === null) throw new Error("Server sent a response that isn't JSON");
+      return data;
+    }
+
+    // ---------- PDF access ----------
+    function getDoc(name) {
+      if (!docCache.has(name)) {
+        const v = fileVersion.get(name);
+        const url = `/uploads/${encodeURIComponent(name)}${v ? `?v=${v}` : ""}`;
+        // isEvalSupported:false blocks script execution from a malicious PDF (CVE-2024-4367)
+        const promise = pdfjsLib.getDocument({ url, isEvalSupported: false }).promise;
+        promise.catch(() => docCache.delete(name));
+        docCache.set(name, promise);
+      }
+      return docCache.get(name);
+    }
+
+    async function getText(name, pageNum) {
+      const doc = await getDoc(name);
+      if (!textCache.has(name)) textCache.set(name, new Map());
+      const pages = textCache.get(name);
+      if (!pages.has(pageNum)) {
+        const promise = doc.getPage(pageNum).then((p) => p.getTextContent());
+        promise.catch(() => pages.delete(pageNum));
+        pages.set(pageNum, promise);
+      }
+      return pages.get(pageNum);
+    }
+
+    function forgetFile(name) {
+      docCache.delete(name);
+      textCache.delete(name);
+      pageMarks.delete(name);
+      for (const key of checkCache.keys()) if (JSON.parse(key)[0] === name) checkCache.delete(key);
+    }
+
+    // ---------- Quote matching ----------
+    // Ignores case, spacing, line breaks and quote/dash style. Never drops
+    // punctuation, so "3.5%" can't pass as "35%".
+    const isDigit = (c) => /\p{N}/u.test(c || "");
+    const isWord = (c) => /[\p{L}\p{N}]/u.test(c || "");
+
+    function foldChar(ch) {
+      if (/[ﬀ-ﬆ！-～]/.test(ch)) ch = ch.normalize("NFKC"); // ligatures, full-width
+      return ch.toLowerCase()
+        .replace(/[‘’‚‛′]/g, "'")
+        .replace(/[“”„‟″]/g, '"')
+        .replace(/[‐-―−]/g, "-");
+    }
+
+    function normalize(raw, joinHyphens) {
+      const out = [], src = [];
+      let gap = false;
+      for (let i = 0; i < raw.length; ) {
+        const ch = String.fromCodePoint(raw.codePointAt(i));
+        const at = i;
+        i += ch.length;
+        if (/[­​-‍﻿]/.test(ch)) continue;
+        if (joinHyphens && ch === "-" && /\p{L}/u.test(raw[at - 1] || "") && /^[^\S\n]*\n\s*\p{Ll}/u.test(raw.slice(i, i + 12))) continue;
+        if (/\s/.test(ch)) { gap = true; continue; }
+        const folded = foldChar(ch);
+        // Keep a space between two numbers so "12 5" never reads as "125"
+        if (gap && isDigit(out[out.length - 1]) && isDigit(folded[0])) { out.push(" "); src.push(-1); }
+        gap = false;
+        for (let k = 0; k < folded.length; k++) { out.push(folded[k]); src.push(at); }
+      }
+      return { text: out.join(""), src };
+    }
+
+    function pageString(textContent) {
+      let raw = "";
+      const map = []; // raw index -> [itemIndex, offset]
+      textContent.items.filter((it) => typeof it.str === "string").forEach((it, idx) => {
+        for (let o = 0; o < it.str.length; o++) map.push([idx, o]);
+        raw += it.str;
+        if (it.hasEOL) { raw += "\n"; map.push(null); }
+      });
+      return { raw, map };
+    }
+
+    // Rejects matches that start or end inside a longer word or number
+    function cleanEdges(raw, hay, start, end) {
+      const a = hay.src[start], b = hay.src[end - 1];
+      const before = raw[a - 1], before2 = raw[a - 2], after = raw[b + 1], after2 = raw[b + 2];
+      const first = hay.text[start], last = hay.text[end - 1];
+      if (isWord(first) && isWord(before)) return false;
+      if (isWord(last) && isWord(after)) return false;
+      if (isDigit(first) && (/[-−.]/.test(before || "") || (before === "," && isDigit(before2)))) return false;
+      if (isDigit(last) && (after === "." || after === ",") && isDigit(after2)) return false;
+      return true;
+    }
+
+    function longestRun(a, b) {
+      let prev = new Int32Array(b.length + 1), cur = new Int32Array(b.length + 1);
+      let best = { len: 0, aEnd: 0, bEnd: 0 };
+      for (let i = 1; i <= a.length; i++) {
+        for (let j = 1; j <= b.length; j++) {
+          cur[j] = a[i - 1] === b[j - 1] ? prev[j - 1] + 1 : 0;
+          if (cur[j] > best.len) best = { len: cur[j], aEnd: i, bEnd: j };
+        }
+        [prev, cur] = [cur, prev];
+      }
+      return best;
+    }
+
+    function segmentsFor(map, hay, start, end) {
+      const byItem = new Map();
+      for (let i = start; i < end; i++) {
+        const spot = hay.src[i] >= 0 ? map[hay.src[i]] : null;
+        if (!spot) continue;
+        const [item, offset] = spot;
+        const seg = byItem.get(item) || { item, from: offset, to: offset + 1 };
+        seg.from = Math.min(seg.from, offset);
+        seg.to = Math.max(seg.to, offset + 1);
+        byItem.set(item, seg);
+      }
+      return [...byItem.values()];
+    }
+
+    function matchQuote(textContent, quote) {
+      const cleanQuote = String(quote || "")
+        .replace(/\|/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/^(?:["'“‘]|\.{3}|…|\s)+/, "")
+        .replace(/(?:["'”’.,;:]|…|\s)+$/, "");
+      const q = normalize(cleanQuote, false);
+      const { raw, map } = pageString(textContent);
+      if (!raw.trim()) return { status: "unreadable" };
+      if (q.text.length < 12) return { status: "short" };
+
+      const variants = [normalize(raw, true), normalize(raw, false)];
+      for (const hay of variants) {
+        let at = hay.text.indexOf(q.text);
+        while (at !== -1) {
+          if (cleanEdges(raw, hay, at, at + q.text.length)) {
+            return { status: "found", segments: segmentsFor(map, hay, at, at + q.text.length) };
+          }
+          at = hay.text.indexOf(q.text, at + 1);
+        }
+      }
+
+      const hay = variants[0];
+      const target = q.text.slice(0, 1500);
+      const run = longestRun(target, hay.text);
+      if (run.len >= 60 || (run.len >= 24 && run.len >= q.text.length * 0.35)) {
+        const qStart = q.src[run.aEnd - run.len], qEnd = q.src[run.aEnd - 1] + 1;
+        return {
+          status: "partial",
+          percent: Math.min(99, Math.floor((run.len / q.text.length) * 100)),
+          parts: [cleanQuote.slice(0, qStart), cleanQuote.slice(qStart, qEnd), cleanQuote.slice(qEnd)],
+          segments: segmentsFor(map, hay, run.bEnd - run.len, run.bEnd),
+        };
+      }
+      return { status: "missing" };
+    }
+
+    const STATUS = {
+      pending:    { tone: "pending", label: "Checking quote",     detail: () => "Reading the cited page." },
+      found:      { tone: "found",   label: "Quote found",        detail: (c) => `These words are on page ${c.page_number}. Read them to confirm they support the answer. The check ignores capitals, spacing and line breaks.` },
+      partial:    { tone: "partial", label: "Partly found",       detail: (c, r) => `One stretch covering ${r.percent}% of the quote is on page ${c.page_number}. Check the underlined text, including any numbers, against the page.` },
+      missing:    { tone: "missing", label: "Not found",          detail: (c) => `No close match in the selectable text of page ${c.page_number}. The quote may be reworded, taken from an image or table, cited to the wrong page, or invented.` },
+      unreadable: { tone: "unknown", label: "Can't check",        detail: (c) => `Page ${c.page_number} has no selectable text. It may be a scan.` },
+      short:      { tone: "unknown", label: "Too short to check", detail: () => "A quote this short could match by chance." },
+      badpage:    { tone: "missing", label: "Page doesn't exist", detail: (c, r) => `The answer cites page ${c.page_number}, but this file has ${r.pages} pages.` },
+      error:      { tone: "unknown", label: "Can't check",        detail: (c, r) => `The file couldn't be read: ${r.message}` },
+    };
+
+    function checkCitation(cit) {
+      const key = JSON.stringify([cit.file_name, cit.page_number, cit.exact_quote]);
+      if (!checkCache.has(key)) {
+        checkCache.set(key, (async () => {
+          try {
+            const doc = await getDoc(cit.file_name);
+            const n = Number(cit.page_number);
+            if (!Number.isInteger(n) || n < 1 || n > doc.numPages) return { status: "badpage", pages: doc.numPages };
+            const result = matchQuote(await getText(cit.file_name, n), cit.exact_quote);
+            markPage(cit.file_name, n, STATUS[result.status].tone);
+            return result;
+          } catch (err) {
+            checkCache.delete(key);
+            return { status: "error", message: err.message };
+          }
+        })());
+      }
+      return checkCache.get(key);
+    }
+
+    // ---------- Page map ----------
+    const TONE_RANK = { unknown: 1, found: 2, partial: 3, missing: 4 };
+
+    function markPage(name, page, tone) {
+      if (!pageMarks.has(name)) pageMarks.set(name, new Map());
+      const marks = pageMarks.get(name);
+      if ((TONE_RANK[tone] || 0) > (TONE_RANK[marks.get(page)] || 0)) marks.set(page, tone);
+      if (name === state.fileName) drawPageMap();
+    }
+
+    function drawPageMap() {
+      els.map.replaceChildren();
+      els.map.classList.toggle("dense", state.pages > 80);
+      const marks = pageMarks.get(state.fileName) || new Map();
+      for (let n = 1; n <= state.pages; n++) {
+        const tick = el("button");
+        const tone = marks.get(n);
+        tick.type = "button";
+        tick.title = `Page ${n}${tone ? " (cited)" : ""}`;
+        tick.setAttribute("aria-label", tick.title);
+        tick.tabIndex = tone ? 0 : -1;
+        if (tone) tick.classList.add("cited", tone);
+        if (n === state.page) tick.classList.add("current");
+        tick.addEventListener("click", () => browseTo(n));
+        els.map.appendChild(tick);
+      }
+    }
+
+    // ---------- Viewer ----------
+    function clearViewer() {
+      navSeq++; renderSeq++;
+      Object.assign(state, { pdfDoc: null, fileName: null, page: 1, pages: 0, textDivs: [] });
+      clearActive();
+      els.fileLabel.textContent = "No document open";
+      els.counter.textContent = "0 / 0";
+      els.prev.disabled = els.next.disabled = true;
+      els.wrapper.hidden = true;
+      els.empty.hidden = false;
+      drawPageMap();
+    }
+
+    async function openPage(name, pageNum) {
+      const seq = ++navSeq;
+      try {
+        const doc = await getDoc(name);
+        if (seq !== navSeq) return false;
+        state.pdfDoc = doc;
+        state.fileName = name;
+        state.pages = doc.numPages;
+        state.page = Math.max(1, Math.min(pageNum, doc.numPages));
+        els.fileLabel.textContent = els.fileLabel.title = name;
+        els.empty.hidden = true;
+        els.wrapper.hidden = false;
+        await renderPage();
+        return seq === navSeq;
+      } catch (err) {
+        toast(`Couldn't open ${name}: ${err.message}`, "error");
+        return false;
+      }
+    }
+
+    async function renderPage() {
+      if (!state.pdfDoc) return;
+      const seq = ++renderSeq;
+      const { pdfDoc, fileName, page: num } = state;
+      if (renderTask) renderTask.cancel();
+      if (textTask && textTask.cancel) textTask.cancel();
+      els.hlLayer.replaceChildren();
+      els.textLayer.replaceChildren();
+      state.textDivs = [];
+      drawThread();
+
+      els.counter.textContent = `${num} / ${state.pages}`;
+      els.prev.disabled = num <= 1;
+      els.next.disabled = num >= state.pages;
+      drawPageMap();
+
+      try {
+        const page = await pdfDoc.getPage(num);
+        if (seq !== renderSeq) return;
+        if (state.fit && els.scroller.clientWidth > 0) {
+          const pad = 2 * parseFloat(getComputedStyle(els.scroller).paddingLeft);
+          const fitted = (els.scroller.clientWidth - pad - 8) / page.getViewport({ scale: 1 }).width;
+          state.scale = Math.max(0.4, Math.min(2.2, fitted));
+        }
+        els.zoomLabel.textContent = `${Math.round(state.scale * 100)}%`;
+
+        const viewport = page.getViewport({ scale: state.scale });
+        const ratio = window.devicePixelRatio || 1;
+        const w = Math.floor(viewport.width), h = Math.floor(viewport.height);
+        els.canvas.width = Math.floor(viewport.width * ratio);
+        els.canvas.height = Math.floor(viewport.height * ratio);
+        for (const node of [els.canvas, els.wrapper]) { node.style.width = `${w}px`; node.style.height = `${h}px`; }
+
+        renderTask = page.render({
+          canvasContext: els.canvas.getContext("2d"), viewport,
+          transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null,
+        });
+        await renderTask.promise;
+
+        const textContent = await getText(fileName, num);
+        if (seq !== renderSeq) return;
+        els.textLayer.replaceChildren();
+        els.textLayer.style.setProperty("--scale-factor", String(state.scale));
+        const textDivs = [];
+        textTask = pdfjsLib.renderTextLayer({ textContentSource: textContent, container: els.textLayer, viewport, textDivs });
+        await textTask.promise;
+        if (seq !== renderSeq) return;
+        state.textDivs = textDivs;
+        drawHighlights();
+      } catch (err) {
+        if (seq !== renderSeq || err?.name === "RenderingCancelledException") return;
+        console.error(err);
+        toast(`Couldn't draw page ${num}: ${err.message}`, "error");
+      }
+    }
+
+    function drawHighlights() {
+      els.hlLayer.replaceChildren();
+      const a = state.active;
+      if (!a || !a.result.segments || a.cit.file_name !== state.fileName || Number(a.cit.page_number) !== state.page) return drawThread();
+
+      const origin = els.wrapper.getBoundingClientRect();
+      const boxes = [];
+      a.result.segments.forEach(({ item, from, to }) => {
+        const node = state.textDivs[item]?.firstChild;
+        if (!node || !node.isConnected) return;
+        const range = document.createRange();
+        range.setStart(node, Math.min(from, node.length));
+        range.setEnd(node, Math.min(to, node.length));
+        for (const r of range.getClientRects()) {
+          if (r.width < 1) continue;
+          const box = { x: r.left - origin.left, y: r.top - origin.top, r: r.right - origin.left, h: r.height };
+          const last = boxes[boxes.length - 1];
+          if (last && Math.abs(last.y - box.y) < box.h * 0.5 && box.x - last.r < box.h * 1.5 && box.x >= last.x) {
+            last.r = Math.max(last.r, box.r);
+          } else boxes.push(box);
+        }
+      });
+
+      // Animate and scroll only the first time the passage is drawn
+      const reveal = a.reveal && boxes.length > 0;
+      if (reveal) a.reveal = false;
+      els.hlLayer.classList.toggle("swipe", reveal);
+
+      boxes.forEach((b, i) => {
+        const mark = el("i", STATUS[a.result.status].tone);
+        Object.assign(mark.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.r - b.x}px`, height: `${b.h}px`, animationDelay: `${i * 90}ms` });
+        els.hlLayer.appendChild(mark);
+      });
+
+      if (reveal) {
+        els.scroller.scrollTo({
+          top: Math.max(0, els.wrapper.offsetTop + boxes[0].y - els.scroller.offsetTop - els.scroller.clientHeight / 3),
+          left: Math.max(0, boxes[0].x - 40),
+          behavior: "smooth",
+        });
+      }
+      drawThread(reveal);
+    }
+
+    // ---------- Thread from citation to passage ----------
+    function drawThread(animate = false) {
+      const a = state.active;
+      const mark = els.hlLayer.querySelector("i");
+      if (!a || !mark || !a.anchor?.isConnected || window.innerWidth < 768) { els.thread.setAttribute("hidden", ""); return; }
+      const from = a.anchor.getBoundingClientRect();
+      const chatBox = els.chat.getBoundingClientRect();
+      const viewBox = els.scroller.getBoundingClientRect();
+      // Use layout position so the swipe animation doesn't skew the endpoint
+      const wrap = els.wrapper.getBoundingClientRect();
+      const x2 = wrap.left + parseFloat(mark.style.left);
+      const y2 = wrap.top + parseFloat(mark.style.top) + parseFloat(mark.style.height) / 2;
+      const x1 = from.right, y1 = from.top + from.height / 2;
+      const visible = y1 > chatBox.top && y1 < chatBox.bottom && y2 > viewBox.top && y2 < viewBox.bottom && x2 > viewBox.left && x2 < viewBox.right;
+      if (!visible) { els.thread.setAttribute("hidden", ""); return; }
+
+      const wasHidden = els.thread.hasAttribute("hidden");
+      els.thread.removeAttribute("hidden");
+      els.thread.setAttribute("class", STATUS[a.result.status].tone);
+      const path = els.thread.querySelector("path");
+      const bend = Math.max(60, Math.abs(x2 - x1) * 0.5);
+      path.setAttribute("d", `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`);
+      if (animate || wasHidden) { path.classList.remove("draw"); void path.getBoundingClientRect(); path.classList.add("draw"); }
+      const dots = els.thread.querySelectorAll("circle");
+      [[x1, y1], [x2, y2]].forEach(([x, y], i) => { dots[i].setAttribute("cx", x); dots[i].setAttribute("cy", y); });
+    }
+
+    let threadFrame = 0;
+    function queueThread() {
+      cancelAnimationFrame(threadFrame);
+      threadFrame = requestAnimationFrame(() => drawThread());
+    }
+    document.addEventListener("scroll", queueThread, true);
+
+    function clearActive() {
+      state.active?.anchor?.classList.remove("active");
+      state.active = null;
+      els.banner.hidden = true;
+      els.hlLayer.replaceChildren();
+      drawThread();
+    }
+
+    // converter.py names converted files like "report.docx.pdf"
+    const CONVERTED = /\.(docx?|pptx?|xlsx?|od[tps]|rtf|txt|md|csv|png|jpe?g)\.pdf$/i;
+
+    function showBanner(cit, result) {
+      const info = STATUS[result.status];
+      els.banner.className = info.tone;
+      els.banner.hidden = false;
+      els.qStatus.textContent = info.label;
+      els.qMeta.textContent = `${cit.file_name}, page ${cit.page_number}`;
+      els.qDetail.textContent = info.detail(cit, result);
+      if (CONVERTED.test(cit.file_name)) {
+        els.qDetail.textContent += " This refers to the converted PDF, so layout and page numbers may differ from your original file.";
+      }
+      if (result.status === "partial") {
+        els.qText.replaceChildren(el("span", "unmatched", result.parts[0]), document.createTextNode(result.parts[1]), el("span", "unmatched", result.parts[2]));
+      } else {
+        els.qText.textContent = `“${cit.exact_quote}”`;
+      }
+    }
+
+    async function openCitation(cit, anchor) {
+      clearActive();
+      const seq = ++navSeq;
+      if (window.innerWidth < 768) showTab("pdf");
+      const result = await checkCitation(cit);
+      if (seq !== navSeq) return;
+      showBanner(cit, result);
+      anchor.classList.add("active");
+      state.active = { cit, anchor, result };
+      if (result.status === "badpage" || result.status === "error") return;
+
+      // Open first, then highlight, so the animation plays once the banner has taken its space
+      const wanted = state.active;
+      state.active = null;
+      const opened = await openPage(cit.file_name, Number(cit.page_number));
+      if (!opened) return;
+      state.active = { ...wanted, reveal: true };
+      els.scroller.scrollTop = 0;
+      drawHighlights();
+    }
+
+    function browseTo(pageNum) {
+      if (!state.pdfDoc || pageNum < 1 || pageNum > state.pages) return;
+      navSeq++;
+      clearActive();
+      state.page = pageNum;
+      els.scroller.scrollTop = 0;
+      renderPage();
+    }
+
+    els.prev.addEventListener("click", () => browseTo(state.page - 1));
+    els.next.addEventListener("click", () => browseTo(state.page + 1));
+    els.closeQuote.addEventListener("click", () => { navSeq++; clearActive(); });
+
+    function zoomBy(delta) {
+      state.fit = false;
+      state.scale = Math.max(0.4, Math.min(2.2, +(state.scale + delta).toFixed(2)));
+      renderPage();
+    }
+    els.zoomIn.addEventListener("click", () => zoomBy(0.15));
+    els.zoomOut.addEventListener("click", () => zoomBy(-0.15));
+    els.zoomLabel.addEventListener("click", () => { state.fit = true; renderPage(); });
+
+    function setDim(on) {
+      els.wrapper.classList.toggle("dim", on);
+      els.dim.setAttribute("aria-pressed", String(on));
+      try { localStorage.setItem("rag-dim-page", on ? "1" : "0"); } catch (_) {}
+    }
+    els.dim.addEventListener("click", () => setDim(!els.wrapper.classList.contains("dim")));
+    try { setDim(localStorage.getItem("rag-dim-page") === "1"); } catch (_) {}
+
+    let resizeTimer = 0, lastWidth = 0;
+    new ResizeObserver(() => {
+      queueThread();
+      const width = els.scroller.clientWidth;
+      if (Math.abs(width - lastWidth) < 4) return;
+      lastWidth = width;
+      clearTimeout(resizeTimer);
+      if (width) resizeTimer = setTimeout(() => { if (state.fit) renderPage(); }, 150);
+    }).observe(els.scroller);
+    window.addEventListener("resize", queueThread);
+
+    // ---------- Panes and tabs ----------
+    function showTab(tab) {
+      document.body.classList.toggle("show-pdf", tab === "pdf");
+      els.tabChat.setAttribute("aria-selected", String(tab === "chat"));
+      els.tabPdf.setAttribute("aria-selected", String(tab === "pdf"));
+    }
+    els.tabChat.addEventListener("click", () => showTab("chat"));
+    els.tabPdf.addEventListener("click", () => showTab("pdf"));
+
+    let chatPct = 43;
+    function setSplit(pct) {
+      chatPct = Math.max(28, Math.min(65, pct));
+      document.documentElement.style.setProperty("--chat-w", `${chatPct}%`);
+    }
+    els.resizer.addEventListener("pointerdown", (e) => { els.resizer.setPointerCapture(e.pointerId); els.resizer.classList.add("dragging"); e.preventDefault(); });
+    els.resizer.addEventListener("pointermove", (e) => {
+      if (!els.resizer.classList.contains("dragging")) return;
+      const rect = els.main.getBoundingClientRect();
+      setSplit(((e.clientX - rect.left) / rect.width) * 100);
+    });
+    ["pointerup", "pointercancel"].forEach((type) => els.resizer.addEventListener(type, () => els.resizer.classList.remove("dragging")));
+    els.resizer.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft") setSplit(chatPct - 3);
+      if (e.key === "ArrowRight") setSplit(chatPct + 3);
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.target.matches("input, textarea, select") || e.target === els.resizer || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "/") { e.preventDefault(); showTab("chat"); els.input.focus(); }
+      if (e.key === "ArrowLeft") browseTo(state.page - 1);
+      if (e.key === "ArrowRight") browseTo(state.page + 1);
+      if (e.key === "Escape" && state.active) clearActive();
+    });
+
+    // ---------- Documents ----------
+    function updateControls() {
+      els.deleteBtn.hidden = !state.filter;
+      const none = state.documents.length === 0;
+      document.querySelectorAll("#starters button").forEach((b) => (b.disabled = none || state.loading));
+      const note = $("starter-note");
+      if (note) note.hidden = !none;
+      if (els.scopeBtn) {
+        const isAll = !state.filter;
+        els.scopeBtn.textContent = isAll ? "All Docs" : "Active Doc";
+        els.scopeBtn.classList.toggle("all-docs", isAll);
+        els.scopeBtn.disabled = none;
+      }
+    }
+
+    els.scopeBtn.addEventListener("click", () => {
+      if (state.filter) {
+        state.filter = "";
+        els.docSelect.value = "";
+      } else {
+        const target = state.fileName || state.documents[0]?.file_name || "";
+        state.filter = target;
+        els.docSelect.value = target;
+      }
+      updateControls();
+    });
+
+    async function loadDocuments(selectFile = null) {
+      try {
+        const docs = await readJson(await fetch("/documents"));
+        if (!Array.isArray(docs)) throw new Error("Unexpected document list");
+        state.documents = docs;
+        els.docSelect.replaceChildren(new Option("All documents", ""));
+        docs.forEach((d) => els.docSelect.add(new Option(`${d.file_name} (${d.page_count} pages)`, d.file_name)));
+
+        const names = docs.map((d) => d.file_name);
+        if (selectFile) state.filter = selectFile;
+        else if (!state.fileName && names.length) state.filter = names[0];
+        if (!names.includes(state.filter)) state.filter = "";
+        els.docSelect.value = state.filter;
+        updateControls();
+
+        const target = state.filter || state.fileName || names[0];
+        if (!target) clearViewer();
+        else if (target !== state.fileName) { clearActive(); await openPage(target, 1); }
+      } catch (err) {
+        toast(`Couldn't load documents: ${err.message}`, "error");
+      }
+    }
+
+    els.docSelect.addEventListener("change", async () => {
+      state.filter = els.docSelect.value;
+      updateControls();
+      if (state.filter) { clearActive(); await openPage(state.filter, 1); }
+    });
+
+    els.deleteBtn.addEventListener("click", async () => {
+      const target = state.filter;
+      if (!target || !confirm(`Delete "${target}" from the index?`)) return;
+      try {
+        const res = await fetch(`/documents/${encodeURIComponent(target)}`, { method: "DELETE" });
+        if (!res.ok) await readJson(res);
+        forgetFile(target);
+        state.filter = "";
+        if (state.fileName === target) clearViewer();
+        toast(`Deleted ${target}`);
+        await loadDocuments();
+      } catch (err) {
+        toast(`Couldn't delete: ${err.message}`, "error");
+      }
+    });
+
+    function setUploading(on) {
+      els.uploadBtn.classList.toggle("busy", on);
+      els.uploadIcon.toggleAttribute("hidden", on);
+      els.uploadSpinner.hidden = !on;
+      els.uploadLabel.textContent = on ? "Processing file" : "Upload file";
+    }
+
+    // Keep this list and the size limit the same as in converter.py
+    const FILE_TYPES = [".pdf", ".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls", ".odt", ".odp", ".ods", ".rtf", ".txt", ".md", ".csv", ".png", ".jpg", ".jpeg"];
+    const MAX_MB = 25;
+    els.uploadInput.accept = FILE_TYPES.join(",");
+
+    async function uploadFile(file) {
+      if (!file || els.uploadBtn.classList.contains("busy")) return;
+      const lower = file.name.toLowerCase();
+      if (!FILE_TYPES.some((type) => lower.endsWith(type))) return toast("This file type isn't supported. Use PDF, Office, OpenDocument, RTF, text, Markdown, CSV, PNG or JPG.", "error");
+      if (file.size > MAX_MB * 1024 * 1024) return toast(`Choose a file of ${MAX_MB} MB or less.`, "error");
+      setUploading(true);
+      const body = new FormData();
+      body.append("file", file);
+      try {
+        const data = await readJson(await fetch("/upload", { method: "POST", body }));
+        const name = data.document.file_name;
+        if (!name.toLowerCase().endsWith(".pdf")) throw new Error(`The server returned "${name}" instead of a PDF name. Check that the upload route uses converter.py.`);
+        forgetFile(name);
+        fileVersion.set(name, Date.now());
+        if (state.fileName === name) clearViewer();
+        toast(data.message || `Uploaded ${name}`);
+        await loadDocuments(name);
+      } catch (err) {
+        toast(`Upload failed: ${err.message}`, "error");
+      } finally {
+        els.uploadInput.value = "";
+        setUploading(false);
+      }
+    }
+    els.uploadInput.addEventListener("change", (e) => uploadFile(e.target.files?.[0]));
+    els.uploadBtn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); els.uploadInput.click(); }
+    });
+
+    let dragDepth = 0;
+    const hasFiles = (e) => e.dataTransfer?.types?.includes("Files");
+    window.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; els.drop.hidden = false; });
+    window.addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; if (--dragDepth <= 0) { dragDepth = 0; els.drop.hidden = true; } });
+    window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+    window.addEventListener("drop", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      els.drop.hidden = true;
+      uploadFile(e.dataTransfer.files[0]);
+    });
+
+    // ---------- Answers ----------
+    function renderMarkdown(text) {
+      const box = el("div", "md");
+      // Without both libraries, show plain text rather than unsanitised HTML
+      if (!window.marked || !window.DOMPurify) { box.style.whiteSpace = "pre-wrap"; box.textContent = text; return box; }
+      box.innerHTML = DOMPurify.sanitize(marked.parse(text), {
+        FORBID_TAGS: ["img", "style", "form", "input", "button", "iframe", "video", "audio", "svg"],
+        FORBID_ATTR: ["style", "class", "id"],
+      });
+      box.querySelectorAll("a").forEach((a) => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
+      return box;
+    }
+
+    // Turns [1] or [1, 2] in the answer into clickable pills, leaving code blocks alone
+    function addPills(root, byNumber, onMake) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) if (!walker.currentNode.parentElement.closest("code, pre, a")) nodes.push(walker.currentNode);
+      nodes.forEach((node) => {
+        const pieces = node.nodeValue.split(/(\[\d+(?:\s*,\s*\d+)*\])/);
+        if (pieces.length === 1) return;
+        const frag = document.createDocumentFragment();
+        pieces.forEach((piece, i) => {
+          const nums = i % 2 ? piece.slice(1, -1).split(",").map((s) => s.trim()) : [];
+          if (nums.length && nums.every((n) => byNumber.has(n))) nums.forEach((n) => frag.appendChild(onMake(byNumber.get(n))));
+          else frag.appendChild(document.createTextNode(piece));
+        });
+        node.replaceWith(frag);
+      });
+    }
+
+    function addMessage(node) {
+      $("hero")?.remove();
+      els.chat.appendChild(node);
+    }
+
+    function appendAnswer(data) {
+      const citations = Array.isArray(data.citations) ? data.citations : [];
+      const card = el("article", "answer");
+      const verdict = el("div", "verdict");
+      const summary = el("span");
+      const meter = el("div", "meter");
+      const score = Number.isFinite(Number(data.confidence_score)) && data.confidence_score !== null
+        ? el("small", "", `Score reported by your backend: ${data.confidence_score}%`) : null;
+
+      if (!data.is_grounded) {
+        summary.textContent = "The assistant couldn't ground an answer in your documents";
+        summary.className = "notice";
+      } else if (!citations.length) {
+        summary.textContent = "No quotes were cited, so there is nothing to check";
+        summary.className = "notice";
+      } else summary.textContent = "Checking quotes";
+
+      verdict.append(summary);
+      if (citations.length) verdict.append(meter);
+      if (score && data.is_grounded) verdict.append(score);
+
+      const body = renderMarkdown(data.answer);
+      const refs = citations.map((cit) => ({ cit, nodes: [], tick: el("i", "pending"), result: null }));
+      const byNumber = new Map(refs.map((r) => [String(r.cit.citation_number), r]));
+
+      addPills(body, byNumber, (ref) => {
+        const pill = el("button", "pill pending", String(ref.cit.citation_number));
+        pill.type = "button";
+        pill.title = `${ref.cit.file_name}, page ${ref.cit.page_number}`;
+        pill.setAttribute("aria-label", `Citation ${ref.cit.citation_number}`);
+        pill.addEventListener("click", () => openCitation(ref.cit, pill));
+        ref.nodes.push(pill);
+        return pill;
+      });
+
+      card.append(verdict, body);
+
+      if (refs.length) {
+        const list = el("div", "sources");
+        refs.forEach((ref) => {
+          const item = el("button", "source pending");
+          item.type = "button";
+          ref.status = el("span", "status", STATUS.pending.label);
+          item.append(
+            el("span", "num", String(ref.cit.citation_number)),
+            el("q", "", ref.cit.exact_quote),
+            el("span", "where", `${ref.cit.file_name}, page ${ref.cit.page_number}`),
+            ref.status,
+          );
+          item.addEventListener("click", () => openCitation(ref.cit, item));
+          ref.nodes.push(item);
+          meter.appendChild(ref.tick);
+          list.appendChild(item);
+        });
+        card.appendChild(list);
+      }
+
+      const actions = el("div", "answer-actions");
+      const copy = el("button", "link-btn", "Copy answer and sources");
+      copy.type = "button";
+      copy.addEventListener("click", async () => {
+        const lines = refs.map((r) => `[${r.cit.citation_number}] ${r.cit.file_name}, page ${r.cit.page_number} (${STATUS[r.result?.status || "pending"].label}): "${r.cit.exact_quote}"`);
+        try { await navigator.clipboard.writeText([data.answer, "", ...lines].join("\n")); toast("Copied answer and sources"); }
+        catch (_) { toast("Your browser blocked copying", "error"); }
+      });
+      actions.appendChild(copy);
+      card.appendChild(actions);
+      addMessage(card);
+
+      (async () => {
+        for (const ref of refs) {
+          ref.result = await checkCitation(ref.cit);
+          const info = STATUS[ref.result.status];
+          [ref.tick, ...ref.nodes].forEach((n) => { n.classList.remove("pending"); n.classList.add(info.tone); });
+          ref.status.textContent = info.label;
+        }
+        if (refs.length) {
+          const found = refs.filter((r) => r.result.status === "found").length;
+          const text = `${found} of ${refs.length} ${refs.length === 1 ? "quote" : "quotes"} found on the cited page`;
+          if (data.is_grounded) summary.textContent = text;
+          else verdict.appendChild(el("small", "", text));
+        }
+      })();
+
+      return card;
+    }
+
+    function setFollowups(questions) {
+      els.followups.replaceChildren();
+      (Array.isArray(questions) ? questions : []).forEach((q) => {
+        const chip = el("button", "", q);
+        chip.type = "button";
+        chip.title = q;
+        chip.addEventListener("click", () => ask(q));
+        els.followups.appendChild(chip);
+      });
+      els.followups.hidden = !els.followups.children.length;
+    }
+
+    async function ask(query) {
+      query = query.trim();
+      if (!query || state.loading) return;
+      state.loading = true;
+      els.send.disabled = true;
+      els.input.value = "";
+      els.input.style.height = "";
+      setFollowups([]);
+      updateControls();
+
+      const question = el("div", "msg-user", query);
+      addMessage(question);
+      const waiting = el("div", "waiting", "Waiting for the answer");
+      els.chat.appendChild(waiting);
+      els.chat.scrollTop = els.chat.scrollHeight;
+
+      try {
+        const res = await fetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query, file_name: state.filter || null }),
+        });
+        const data = await readJson(res);
+        if (typeof data.answer !== "string") throw new Error("The response has no answer text");
+        waiting.remove();
+        appendAnswer(data);
+        setFollowups(data.suggested_followups);
+        els.chat.scrollTo({ top: question.offsetTop - els.chat.offsetTop - 16, behavior: "smooth" });
+      } catch (err) {
+        waiting.remove();
+        const card = el("div", "answer");
+        const retry = el("button", "link-btn", "Try again");
+        retry.type = "button";
+        retry.addEventListener("click", () => { if (!state.loading) { card.remove(); question.remove(); ask(query); } });
+        card.append(el("p", "notice", `No answer received. ${err.message}`), retry);
+        els.chat.appendChild(card);
+        els.chat.scrollTop = els.chat.scrollHeight;
+      } finally {
+        state.loading = false;
+        els.send.disabled = false;
+        updateControls();
+      }
+    }
+
+    els.form.addEventListener("submit", (e) => { e.preventDefault(); ask(els.input.value); });
+    els.input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); ask(els.input.value); }
+    });
+    els.input.addEventListener("input", () => {
+      els.input.style.height = "auto";
+      els.input.style.height = `${els.input.scrollHeight}px`;
+    });
+    document.querySelectorAll("#starters button").forEach((b) => b.addEventListener("click", () => ask(b.textContent)));
+
+    updateControls();
+    loadDocuments();
+  </script>
+</body>
+</html>

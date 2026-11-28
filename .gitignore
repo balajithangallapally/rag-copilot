@@ -1,0 +1,13 @@
+# Secrets & API Keys
+.env
+backend/.env
+
+# Python Virtual Environment & Cache
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+
+# Temporary Test Scripts
+test_uploads.py
+backend/test_uploads.py
