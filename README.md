@@ -17,6 +17,10 @@
 
 ## 🏗️ How It Works
 
+```image
+![RAG Copilot End-to-End Pipeline](./pipeline-diagram.png)
+```
+
 ```text
 ┌───────────────────────────┐
 │  1. Upload Any Document   │  PDF, Word, Excel, PPT, TXT/MD/CSV, PNG/JPG
