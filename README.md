@@ -8,10 +8,10 @@
 
 ## ✨ Key Features (What Makes It Stand Out)
 
-- 🔗 **Click-to-Verify Citations:** Clicking inline citation pills (e.g., `[1]`, `[2]`) jumps the side-by-side PDF viewer straight to that exact page, highlights the verbatim source quote, draws a visual thread to the passage, and verifies in-browser whether the quote actually appears on that page (`Quote found` / `Partly found` / `Not found`).
-- 🛡️ **Zero-Hallucination Trust Badges:** Displays a live verification verdict and confidence score (`Grounded` vs. `Not Found in Document`) and strictly refuses to guess when facts aren't in the uploaded files.
-- 📂 **Universal Multi-Format Ingestion:** Upload PDFs, Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xls`), PowerPoint (`.pptx`, `.ppt`), OpenDocument (`.odt`, `.odp`, `.ods`), RTF, Text/Markdown/CSV (`.txt`, `.md`, `.csv`), and Images (`.png`, `.jpg`, `.jpeg`) via **LibreOffice** headless conversion + **Pillow** + **Gemini Vision**.
-- 🧠 **Hybrid Search (Dense + BM25 RRF):** Combines semantic embeddings (`gemini-embedding-001`) with `rank-bm25` keyword scoring via **Reciprocal Rank Fusion (RRF)** plus Markdown table extraction and math subscript normalization (`d_model`, `d_ff`) so dense academic papers, formulas, and financial tables are retrieved accurately.
+- 🔗 **Click-to-Verify Citations:** Clicking inline citation pills (e.g., `[1]`, `[2]`) jumps the side-by-side PDF viewer straight to that exact page, highlights the verbatim source quote (including multi-column table rows), draws a visual thread to the passage, and verifies in-browser whether the quote actually appears on that page (`Quote found` / `Partly found` / `Not found`).
+- 🛡️ **Zero-Hallucination Trust Badges:** Displays a live verification verdict and confidence score (`Grounded` vs. `Not Found in Document`), strictly refuses to guess when facts aren't in the uploaded files, and lets you toggle between **Active Doc** and **All Docs** search right from the chat bar.
+- 📂 **Universal Multi-Format Ingestion:** Upload PDFs, Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xls`), PowerPoint (`.pptx`, `.ppt`), OpenDocument (`.odt`, `.odp`, `.ods`), RTF, Text/Markdown/CSV (`.txt`, `.md`, `.csv`), and Images (`.png`, `.jpg`, `.jpeg`) via **LibreOffice** headless conversion + **Pillow** + **Gemini Vision**, with automatic duplicate-chunk cleanup on re-upload.
+- 🧠 **Hybrid Search & Resilient Failover:** Combines `gemini-embedding-001` vectors with `rank-bm25` keyword scoring via **Reciprocal Rank Fusion (RRF)**, Markdown table extraction, and math subscript normalization (`d_model`, `d_ff`), backed by a `429` rate-limit retry and automatic Gemini → Groq failover.
 
 ---
 
@@ -112,7 +112,7 @@ Open **http://localhost:7860** in your browser!
    - `GROQ_API_KEY` *(recommended for automatic fallback)*
    - *(Optional)* `QDRANT_URL` and `QDRANT_API_KEY` for persistent cloud vector storage.
 3. **Upload `backend/` Contents:** Push all files inside `backend/` (including `Dockerfile`, `requirements.txt`, `app/`, and `static/`) to the root of your Space repository.
-4. **Go Live:** Hugging Face builds the Docker image (with LibreOffice + all Python packages) and exposes your live public app on port `7860`!
+4. **Go Live:** Hugging Face builds the Docker image (with LibreOffice, all Python packages, and the pre-baked `Enterprise_SaaS_Agreement.pdf` demo document) and exposes your live public app on port `7860`!
 
 ---
 
