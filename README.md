@@ -1,17 +1,26 @@
-# 🚀 RAG Copilot — Source-Cited Document Q&A Assistant
+# 🚀 RAG Copilot — Multi-Tenant Source-Cited Document Q&A
 
-> **Eliminating AI hallucinations by linking every answer directly to clickable page citations, highlighted verbatim quotes, and real-time browser verification in a live split-screen viewer.**
+> **Eliminating AI hallucinations by linking every answer directly to clickable page citations, highlighted verbatim quotes, and real-time browser verification in a 3-mode split-screen viewer.**
 
-`Multi-Format Support` • `Zero-Hallucination Guardrails` • `Hybrid RRF Search` • `Client-Side Quote Verification` • `Free-Tier Deployment Ready`
+🌐 **Live Demo:** [https://rag-copilot.onrender.com/](https://rag-copilot.onrender.com/)
+
+`Native Multi-Format Parsers` • `JWT + RBAC Multi-Tenant Isolation` • `Multi-Turn Conversational RAG` • `Hybrid RRF Search` • `Render & Docker Ready`
 
 ---
 
 ## ✨ Key Features (What Makes It Stand Out)
 
-- 🔗 **Click-to-Verify Citations:** Clicking inline citation pills (e.g., `[1]`, `[2]`) jumps the side-by-side PDF viewer straight to that exact page, highlights the verbatim source quote (including multi-column table rows), draws a visual thread to the passage, and verifies in-browser whether the quote actually appears on that page (`Quote found` / `Partly found` / `Not found`).
-- 🛡️ **Zero-Hallucination Trust Badges:** Displays a live verification verdict and confidence score (`Grounded` vs. `Not Found in Document`), strictly refuses to guess when facts aren't in the uploaded files, and lets you toggle between **Active Doc** and **All Docs** search right from the chat bar.
-- 📂 **Universal Multi-Format Ingestion:** Upload PDFs, Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xls`), PowerPoint (`.pptx`, `.ppt`), OpenDocument (`.odt`, `.odp`, `.ods`), RTF, Text/Markdown/CSV (`.txt`, `.md`, `.csv`), and Images (`.png`, `.jpg`, `.jpeg`) via **LibreOffice** headless conversion + **Pillow** + **Gemini Vision**, with automatic duplicate-chunk cleanup on re-upload.
-- 🧠 **Hybrid Search & Resilient Failover:** Combines `gemini-embedding-001` vectors with `rank-bm25` keyword scoring via **Reciprocal Rank Fusion (RRF)**, Markdown table extraction, and math subscript normalization (`d_model`, `d_ff`), backed by a `429` rate-limit retry and automatic Gemini → Groq failover.
+- 🔗 **3-Mode Click-to-Verify Citations:**
+  - **PDFs (`.pdf`):** Clicking inline citation pills (`[1]`, `[2]`) jumps the Mozilla PDF.js viewer to that exact page, highlights the verbatim source quote (including multi-column table rows), draws a visual thread to the passage, and verifies in-browser whether the quote actually appears on that page (`Quote found` / `Partly found` / `Not found`).
+  - **Images (`.png`, `.jpg`, `.jpeg`):** Zoomable image preview with **`Verified via Vision OCR`** status via Gemini Vision.
+  - **Office & Text (`.docx`, `.xlsx`, `.pptx`, `.txt`, `.md`, `.csv`):** Clean HTML Reader (`GET /preview/{file_name}`) that scrolls to the cited sheet/slide/section and highlights the exact quote.
+- 🔐 **Multi-Tenant Auth & Admin RBAC:**
+  - `bcrypt` + `PyJWT` authentication (`/auth/register`, `/auth/login`, `/auth/me`) with per-user upload folders (`uploads/<user_id>/`) and `owner_id` vector isolation (plus `"global"` demo docs).
+  - Admin slide-over drawer (`/admin/overview`, `/admin/documents/{file_name}`) for monitoring users, documents, and chunks.
+- 🛡️ **Zero-Hallucination Trust Badges & Multi-Turn RAG:**
+  - Tracks conversation `history` (last 6 turns), condenses follow-up questions before hybrid retrieval, lets you toggle between **Active Doc** and **All Docs**, and strictly refuses when facts aren't in the uploaded files.
+- 🧠 **Zero-LibreOffice Native Parsers & Hybrid RRF:**
+  - Extracts `.xlsx` (`openpyxl`), `.docx` (`python-docx`), `.pptx` (`python-pptx`), `.pdf` (`PyMuPDF`), and images (`Pillow` + Gemini Vision) in a slim Python 3.11 Docker image (<200MB), indexed via `gemini-embedding-001` + `rank-bm25` Reciprocal Rank Fusion (`top_k=8`) with `429` retry and automatic Gemini → Groq failover.
 
 ---
 
@@ -21,27 +30,28 @@
 
 ```text
 ┌───────────────────────────┐
-│  1. Upload Any Document   │  PDF, Word, Excel, PPT, TXT/MD/CSV, PNG/JPG
+│  1. Auth & Upload         │  JWT Bearer Auth (SQLite / Postgres)
+│     (/auth/*, /upload)    │  Per-user folder isolation (uploads/<user_id>/)
 └─────────────┬─────────────┘
               ▼
 ┌───────────────────────────┐
-│  2. Convert & Extract     │  LibreOffice / Pillow ➔ PDF
-│     (converter + parser)  │  PyMuPDF (blocks + tables) + Gemini Vision OCR
+│  2. Native Parsers        │  PyMuPDF (.pdf) • openpyxl (.xlsx) • python-docx (.docx)
+│     (pdf_parser.py)       │  python-pptx (.pptx) • Gemini Vision (.png/.jpg/scans)
 └─────────────┬─────────────┘
               ▼
 ┌───────────────────────────┐
-│  3. Hybrid Vector Index   │  Qdrant + Gemini Embeddings (768-dim)
-│     (vector_store.py)     │  + BM25 Keyword Scoring fused with RRF (top-8)
+│  3. Hybrid Vector Index   │  Qdrant (+ startup hydration) & BM25 RRF (top-8)
+│     (vector_store.py)     │  Filtered by owner_id + "global"
 └─────────────┬─────────────┘
               ▼
 ┌───────────────────────────┐
-│  4. Grounded Generation   │  Gemini Flash fallback chain ➔ Groq Llama 3.3 70B
-│     (rag_engine.py)       │  Strict JSON schema + zero-hallucination refusal
+│  4. Multi-Turn RAG        │  Query condensation + Gemini Flash ➔ Groq Llama 3.3 70B
+│     (rag_engine.py)       │  Strict JSON schema + partial-answer & refusal rules
 └─────────────┬─────────────┘
               ▼
 ┌───────────────────────────┐
-│  5. Split-Screen UI       │  Click [1], [2] ➔ Jump to page, highlight quote,
-│     (index.html + PDF.js) │  draw citation thread, & verify quote in-browser
+│  5. 3-Mode Split-Screen   │  PDF.js + Image + HTML Reader + Auth Modal + Admin Drawer
+│     (index.html)          │  Spatial parallax UI + in-browser quote verifier
 └───────────────────────────┘
 ```
 
@@ -51,11 +61,11 @@
 
 | Layer | Technologies Used |
 |---|---|
-| **Frontend** | Vanilla HTML/JS, Custom Dark-Mode CSS, Mozilla PDF.js, `marked`, `DOMPurify` |
-| **Backend** | Python 3.11+, FastAPI, Uvicorn, Pydantic v2, `httpx` |
-| **Document & Vision Engine** | PyMuPDF (`fitz`), LibreOffice Headless (`soffice`), Pillow, Gemini Vision |
+| **Frontend** | Vanilla HTML/JS, Custom Dark-Mode Spatial CSS, Mozilla PDF.js, `marked`, `DOMPurify` |
+| **Backend** | Python 3.11+, FastAPI, Uvicorn, Pydantic v2, SQLAlchemy, `PyJWT`, `bcrypt`, `httpx` |
+| **Document & Vision Engine** | PyMuPDF (`fitz`), `openpyxl`, `python-docx`, `python-pptx`, Pillow, Gemini Vision |
 | **Retrieval & AI** | Qdrant (in-memory or Cloud), `rank-bm25` (RRF Hybrid), Google Gemini Flash + Groq (`llama-3.3-70b-versatile`) fallback |
-| **Hosting** | Hugging Face Docker Spaces (port `7860`, single-container full-stack) |
+| **CI & Hosting** | GitHub Actions (`pytest`), Render (Docker Web Service), Hugging Face Docker Spaces |
 
 ---
 
@@ -77,21 +87,26 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 3. Add your API key(s)
+### 3. Add your environment variables
 ```powershell
 copy .env.example .env   # macOS/Linux: cp .env.example .env
 ```
-Open `backend/.env` and add your free keys:
-```env
-GEMINI_API_KEY=your_gemini_api_key_here
-GROQ_API_KEY=your_groq_api_key_here
-```
-*(Having both gives automatic failover if one provider hits a free-tier rate limit or temporary 503.)*
+Open `backend/.env` and configure your keys:
 
-### 4. *(Optional)* Generate the sample contract PDF & start the server
+| Variable | Default / Required | Description |
+|---|---|---|
+| `GEMINI_API_KEY` | Recommended | Google AI Studio key for embeddings, Vision, and Gemini Flash |
+| `GROQ_API_KEY` | Recommended | Groq key for `llama-3.3-70b-versatile` automatic failover |
+| `JWT_SECRET` | Required in prod | Secret key for signing `HS256` JWT tokens |
+| `DATABASE_URL` | `sqlite:///./rag_copilot.db` | SQLAlchemy DB URL (SQLite default or Postgres override) |
+| `ADMIN_EMAIL` | `admin@ragcopilot.local` | Auto-seeded admin account email |
+| `ADMIN_PASSWORD` | `admin123` | Auto-seeded admin account password |
+| `QDRANT_URL` / `QDRANT_API_KEY` | Optional | Qdrant Cloud credentials (leave blank for in-memory) |
+
+### 4. Run tests & start the server
 ```powershell
-# Generate Enterprise_SaaS_Agreement.pdf
-.\.venv\Scripts\python.exe generate_sample.py
+# Run automated pytest suite (Auth RBAC, User A vs B isolation, Native parsers)
+.\.venv\Scripts\python.exe -m pytest -v
 
 # Start FastAPI on port 7860 (Windows PowerShell)
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 7860
@@ -100,21 +115,25 @@ GROQ_API_KEY=your_groq_api_key_here
 uvicorn app.main:app --host 0.0.0.0 --port 7860
 ```
 
-Open **http://localhost:7860** in your browser!
-
-> **Note:** Local `.docx`, `.pptx`, `.xlsx`, `.txt`, `.md`, and `.csv` uploads use **LibreOffice** (`soffice`). Without LibreOffice installed locally, `.pdf`, `.png`, `.jpg`, and `.jpeg` uploads still work out of the box.
+Open **http://localhost:7860** and click **Fill Demo Admin** (`admin@ragcopilot.local` / `admin123`) or sign up as a new user.
 
 ---
 
-## ☁️ Free Deployment Guide (Hugging Face Spaces)
+## ☁️ Deployment Guide
 
-1. **Create a Space:** Go to [huggingface.co/spaces](https://huggingface.co/spaces) → **Create new Space** → select **Docker** (Blank template) on the free CPU tier (16 GB RAM).
-2. **Add Secrets:** Under **Settings → Variables and secrets**, add:
-   - `GEMINI_API_KEY`
-   - `GROQ_API_KEY` *(recommended for automatic fallback)*
-   - *(Optional)* `QDRANT_URL` and `QDRANT_API_KEY` for persistent cloud vector storage.
-3. **Upload `backend/` Contents:** Push all files inside `backend/` (including `Dockerfile`, `requirements.txt`, `app/`, and `static/`) to the root of your Space repository.
-4. **Go Live:** Hugging Face builds the Docker image (with LibreOffice, all Python packages, and the pre-baked `Enterprise_SaaS_Agreement.pdf` demo document) and exposes your live public app on port `7860`!
+### Option A: Render (Live at [https://rag-copilot.onrender.com/](https://rag-copilot.onrender.com/))
+1. **Create a Web Service:** Connect your GitHub repository on [render.com](https://render.com) → **New +** → **Web Service**.
+2. **Configure Docker Build:**
+   - **Root Directory:** `backend`
+   - **Language / Runtime:** `Docker` (uses `backend/Dockerfile`, which pre-bakes `Enterprise_SaaS_Agreement.pdf` and exposes port `7860`)
+   - **Health Check Path:** `/health`
+3. **Add Environment Variables:** Under **Environment**, add `GEMINI_API_KEY`, `GROQ_API_KEY`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and optional `DATABASE_URL` / `QDRANT_URL` / `QDRANT_API_KEY`.
+4. **Deploy:** Render builds the slim container and serves your live app at `https://rag-copilot.onrender.com/`.
+
+### Option B: Hugging Face Docker Spaces
+1. Create a new **Docker** Space on [huggingface.co/spaces](https://huggingface.co/spaces).
+2. Add your secrets (`GEMINI_API_KEY`, `GROQ_API_KEY`, `JWT_SECRET`, etc.) under **Settings → Variables and secrets**.
+3. Push the `backend/` folder contents to the Space repository to launch on port `7860`.
 
 ---
 
@@ -122,39 +141,45 @@ Open **http://localhost:7860** in your browser!
 
 ```text
 rag-copilot/
+├── .github/workflows/ci.yml           # GitHub Actions CI running pytest on every push
 ├── README.md                          # Project overview, architecture, & deployment guide
 └── backend/
-    ├── Dockerfile                     # Python 3.11-slim + LibreOffice container (port 7860)
+    ├── Dockerfile                     # Slim Python 3.11 container (port 7860, pre-baked demo PDF)
     ├── requirements.txt               # Backend dependencies
-    ├── .env.example                   # API key & Qdrant config template
+    ├── .env.example                   # API key, JWT, DB, & Qdrant config template
     ├── generate_sample.py             # Creates 4-page Enterprise_SaaS_Agreement.pdf
+    ├── tests/
+    │   ├── conftest.py                # Offline test environment setup
+    │   ├── test_auth.py               # Register, login, JWT validation, & RBAC tests
+    │   ├── test_rag_isolation.py      # Multi-tenant isolation & multi-turn history tests
+    │   └── test_native_parser.py      # Native .xlsx/.docx/.pptx/.txt parsing tests
     ├── app/
-    │   ├── main.py                    # FastAPI server (/health, /documents, /upload, /chat)
+    │   ├── main.py                    # FastAPI server (/auth/*, /admin/*, /preview/*, /upload, /chat)
     │   ├── config.py                  # Pydantic v2 settings loader
+    │   ├── database.py                # SQLAlchemy User model & admin seeder
+    │   ├── auth.py                    # bcrypt hashing, PyJWT tokens, & RBAC dependencies
     │   ├── models.py                  # Strict request/response schemas
     │   └── services/
-    │       ├── converter.py           # Office/text/image ➔ PDF (LibreOffice + Pillow)
-    │       ├── pdf_parser.py          # Reading-order blocks, Markdown tables, & Vision OCR
-    │       ├── vector_store.py        # Hybrid RRF (Gemini embeddings + BM25) & Qdrant
-    │       └── rag_engine.py          # Grounded JSON RAG (Gemini Flash ➔ Groq fallback)
+    │       ├── pdf_parser.py          # Native parsers (.pdf, .xlsx, .docx, .pptx, .txt, .png/.jpg)
+    │       ├── vector_store.py        # Hybrid RRF (Gemini embeddings + BM25) & owner_id isolation
+    │       └── rag_engine.py          # Multi-turn grounded JSON RAG (Gemini Flash ➔ Groq fallback)
     └── static/
-        ├── index.html                 # Split-screen UI, PDF.js viewer, & quote verifier
-        └── uploads/                   # Preloaded & uploaded PDFs
+        ├── index.html                 # 3-mode split-screen UI, Auth modal, Admin drawer, & quote verifier
+        └── uploads/                   # Global & per-user uploaded files
 ```
 
 ---
 
 ## 🧪 Demo Test Prompts
 
-Select **`Enterprise_SaaS_Agreement.pdf`** (included via `generate_sample.py`) or **`1706.03762v7.pdf`** (*Attention Is All You Need*) and try these 3 prompts:
+Sign in at **[https://rag-copilot.onrender.com/](https://rag-copilot.onrender.com/)** (or `http://localhost:7860`), select **`Enterprise_SaaS_Agreement.pdf`**, and try these 3 prompts:
 
 1. **Multi-Part Factual Query (Citations & Page Jump):**
    > *"What is the data breach notification timeline and the liability cap?"*
    - Watch the assistant cite `[1]`, `[2]` across Pages 3 and 4, then click any pill to jump and highlight the exact clauses.
 
-2. **Table / Numbers Query (Hyperparameters & SLA Credits):**
+2. **Table / Numbers Query (SLA Credits):**
    > *"What are the SLA service credit tiers for monthly uptime below 99.95%?"*
-   *(Or on `1706.03762v7.pdf`: *"What are the hyperparameters for the Transformer base model?"*)*
    - Demonstrates accurate extraction of structured numbers and tables.
 
 3. **Out-of-Document Refusal Test (Zero-Hallucination Guardrail):**
